@@ -1,2 +1,5 @@
 .idea
 target
+__marimo__/
+__pycache__/
+data/
