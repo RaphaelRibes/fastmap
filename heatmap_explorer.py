@@ -305,79 +305,57 @@ def _(alt, counts, make_heatmap_chart, mo, mode, np, pd, size, tick_spacing):
 
 @app.cell(hide_code=True)
 def _(
-    alt, counts_r1, counts_r2, get_coords_r1, get_coords_r2,
-    link_toggle, make_heatmap_chart,
+    alt, counts_r1, counts_r2, make_heatmap_chart,
     mo, mode, np, pd, size, tick_spacing,
 ):
+    # Stable chart-creation cell: deliberately does NOT read get_coords_r1 /
+    # get_coords_r2. Brushing fires set_coords_*, which would re-execute this
+    # cell if it depended on the coord state, recreating the mo.ui.altair_chart
+    # instances and wiping the brush selection — the bug we're fixing.
     if mode.value == "Split R1 vs R2":
         _side = min(440, max(300, size * 3))
-        _linked = link_toggle is not None and link_toggle.value
 
-        _c_r1_base, _ = make_heatmap_chart(
+        c_r1_base, _ = make_heatmap_chart(
             alt, pd, np, counts_r1, size, tick_spacing.value, "R1", _side,
         )
-        _c_r2_base, _ = make_heatmap_chart(
+        c_r2_base, _ = make_heatmap_chart(
             alt, pd, np, counts_r2, size, tick_spacing.value, "R2", _side,
         )
 
-        # Source DataFrames needed for apply_selection on layered charts.
+        # Source DataFrames needed for apply_selection on layered charts in
+        # linked mode. Cheap, so always compute in split mode.
         _ys1, _xs1 = np.nonzero(counts_r1)
         _ys2, _xs2 = np.nonzero(counts_r2)
         df_r1_src = pd.DataFrame({"x": _xs1.astype(int), "y": _ys1.astype(int)})
         df_r2_src = pd.DataFrame({"x": _xs2.astype(int), "y": _ys2.astype(int)})
 
-        if _linked:
-            # Draw an annotation rectangle on each chart showing the OTHER's
-            # current selection. Vega-Lite cannot visually share a brush
-            # across independent views, so we draw the rect explicitly.
-            def _annotation(coords, s):
-                _xlo, _xhi = coords["x_lo"], coords["x_hi"]
-                _ylo, _yhi = coords["y_lo"], coords["y_hi"]
-                # Only draw if the selection is non-degenerate.
-                if _xhi <= _xlo and _yhi <= _ylo:
-                    return None
-                _d = pd.DataFrame([{
-                    "x": _xlo, "x2": _xhi,
-                    "y": _ylo, "y2": _yhi,
-                }])
-                return (
-                    alt.Chart(_d)
-                    .mark_rect(
-                        fill="rgba(255,255,255,0.08)",
-                        stroke="white",
-                        strokeWidth=2,
-                        strokeDash=[4, 2],
-                    )
-                    .encode(
-                        x=alt.X("x:O"),
-                        x2="x2:O",
-                        y=alt.Y("y:O", sort="descending"),
-                        y2="y2:O",
-                    )
-                    .properties(width=s, height=s)
-                )
-
-            _ann_r1 = _annotation(get_coords_r2(), _side)
-            _ann_r2 = _annotation(get_coords_r1(), _side)
-
-            _c_r1 = alt.layer(_c_r1_base, _ann_r1) if _ann_r1 is not None else _c_r1_base
-            _c_r2 = alt.layer(_c_r2_base, _ann_r2) if _ann_r2 is not None else _c_r2_base
-        else:
-            _c_r1 = _c_r1_base
-            _c_r2 = _c_r2_base
-            df_r1_src = None
-            df_r2_src = None
-
-        heatmap_r1_ui = mo.ui.altair_chart(_c_r1)
-        heatmap_r2_ui = mo.ui.altair_chart(_c_r2)
+        heatmap_r1_ui = mo.ui.altair_chart(c_r1_base)
+        heatmap_r2_ui = mo.ui.altair_chart(c_r2_base)
+        side = _side
     else:
-        df_r1_src = None
-        df_r2_src = None
-        heatmap_r1_ui = None
-        heatmap_r2_ui = None
+        c_r1_base = c_r2_base = None
+        df_r1_src = df_r2_src = None
+        heatmap_r1_ui = heatmap_r2_ui = None
+        side = None
 
-    df_linked = None  # kept for layout cell compat
-    return df_linked, df_r1_src, df_r2_src, heatmap_r1_ui, heatmap_r2_ui
+    df_linked = None  # kept for layout-cell compatibility
+    return (
+        c_r1_base, c_r2_base, df_linked, df_r1_src, df_r2_src,
+        heatmap_r1_ui, heatmap_r2_ui, side,
+    )
+
+
+# Annotation overlays: stub. Drawing cross-chart selection rects requires
+# recreating mo.ui.altair_chart on every coord change, which invalidates the
+# Arrow virtual file the browser is mid-fetching → 404 / "Virtual file not
+# found". Stable widget instances and live annotations are mutually exclusive
+# in Marimo's reactive model. The coord input boxes below each chart already
+# show both selections numerically.
+@app.cell(hide_code=True)
+def _():
+    ann_r1 = None
+    ann_r2 = None
+    return ann_r1, ann_r2
 
 
 # ╔═══════════════════════════════════════════════════════════════════════╗
@@ -539,19 +517,15 @@ def _(coord_box, get_coords_r1, get_coords_r2, mo, mode, size):
 
 
 @app.cell(hide_code=True)
-def _(
-    heatmap_r1_ui, heatmap_r2_ui,
-    layout_r1, layout_r2, mo, mode,
-):
-    # Unlinked and linked both use two separate charts now.
-    if mode.value == "Split R1 vs R2":
-        if heatmap_r1_ui is not None and heatmap_r2_ui is not None:
-            _layout = mo.hstack([
-                mo.vstack([heatmap_r1_ui, layout_r1], gap=0.25),
-                mo.vstack([heatmap_r2_ui, layout_r2], gap=0.25),
-            ], justify="start", gap=2)
-        else:
-            _layout = mo.md("")
+def _(heatmap_r1_ui, heatmap_r2_ui, layout_r1, layout_r2, mo, mode):
+    # Render stable widget instances directly. Creating fresh mo.ui.altair_chart
+    # objects here on coord changes would invalidate Arrow virtual files the
+    # browser is mid-fetching, causing "Virtual file not found" / 404 errors.
+    if mode.value == "Split R1 vs R2" and heatmap_r1_ui is not None:
+        _layout = mo.hstack([
+            mo.vstack([heatmap_r1_ui, layout_r1], gap=0.25),
+            mo.vstack([heatmap_r2_ui, layout_r2], gap=0.25),
+        ], justify="start", gap=2)
     else:
         _layout = mo.md("")
     _layout
